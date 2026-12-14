@@ -3,3 +3,5 @@ data/*.parquet
 data/*.jsonl
 data/*.json
 __pycache__/
+data/**
+!data/.gitkeep
