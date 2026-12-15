@@ -25,7 +25,7 @@ proyek-uas/
 |-- notebooks/
 |   `-- visualisasi.ipynb
 `-- grafik/
-
+```
 ## 1. Menjalankan klaster
 ```powershell
 docker compose up -d
