@@ -1,7 +1,7 @@
 # Proyek UAS Analisis Big Data: Docker, Hadoop, dan Spark
 
 Pipeline big data dengan klaster Hadoop (HDFS + YARN) dan Spark standalone yang dijalankan dengan Docker Compose.
-Dataset: WorkWithData/books (Hugging Face), lisensi CC-BY-4.0.
+Dataset: https://huggingface.co/datasets/WorkWithData/books, lisensi CC-BY-4.0.
 
 ## Kebutuhan
 - Docker Desktop (Windows/macOS) atau Docker Engine + plugin Compose (Linux)
@@ -11,70 +11,109 @@ Dataset: WorkWithData/books (Hugging Face), lisensi CC-BY-4.0.
 ## Struktur folder
 ```
 proyek-uas/
-|-- docker-compose.yml   # 6 service: namenode, datanode, resourcemanager, nodemanager, spark-master, spark-worker
-|-- config               # konfigurasi Hadoop (format NAMA-FILE.XML_properti=nilai)
-|-- data/                # dataset mentah (tidak diunggah ke Git)
-`-- jobs/                # skrip PySpark
-```
+|-- docker-compose.yml
+|-- config
+|-- data/
+|   |-- books.csv
+|   `-- output_csv/
+|-- jobs/
+|   |-- bersihkan.py
+|   |-- analisis.py
+|   |-- eda.py
+|   |-- mapper.py
+|   `-- reducer.py
+|-- notebooks/
+|   `-- visualisasi.ipynb
+`-- grafik/
 
 ## 1. Menjalankan klaster
-```
+```powershell
 docker compose up -d
 docker compose ps
 ```
-Tunggu sekitar 30 detik sampai semua service siap.
 
+Dashboard:
 | Layanan | Alamat |
 |---|---|
-| HDFS NameNode | http://localhost:9870 (Live Nodes harus 1) |
+| HDFS NameNode | http://localhost:9870 |
 | YARN ResourceManager | http://localhost:8088 |
-| Spark Master | http://localhost:8080 (1 worker ALIVE) |
+| Spark Master | http://localhost:8080 |
 
-## 2. Uji YARN dengan MapReduce
-```
-docker compose exec resourcemanager yarn jar /opt/hadoop/share/hadoop/mapreduce/hadoop-mapreduce-examples-3.4.2.jar pi 10 15
-```
+## 2. Memasukkan dataset ke HDFS
+Letakkan `books.csv` di folder `data/`.
 
-## 3. Memasukkan data ke HDFS
-Letakkan dataset di folder `data/`, lalu:
-```
+```powershell
 docker compose exec namenode hdfs dfs -mkdir -p /user/hadoop/raw
-docker compose exec namenode hdfs dfs -put /data/books.csv /user/hadoop/raw/
+docker compose exec namenode hdfs dfs -put -f /data/books.csv /user/hadoop/raw/
 docker compose exec namenode hdfs dfs -ls -h /user/hadoop/raw
 ```
 
-## 4. Menjalankan job Spark
-Skrip diletakkan di folder `jobs/`, lalu:
-```
-docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --executor-memory 512m /opt/jobs/nama_skrip.py
-```
-Tes koneksi Spark ke HDFS: `/opt/jobs/tes_hdfs.py`.
-
-Mengambil hasil dari HDFS ke folder `data/`:
-```
-docker compose exec namenode hdfs dfs -get /user/hadoop/output/nama_hasil /data/
+## 3. Membersihkan data
+```powershell
+docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 /opt/jobs/bersihkan.py
 ```
 
-## 5. Menghentikan klaster
+Output: `/user/hadoop/clean/buku_bersih`
+
+## 4. Menjalankan analisis Spark
+```powershell
+docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 /opt/jobs/analisis.py
 ```
+
+Output Parquet: `/user/hadoop/output/`
+
+Output CSV: `/user/hadoop/output_csv/`
+
+## 5. Menjalankan EDA
+```powershell
+docker compose exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 /opt/jobs/eda.py
+```
+
+## 6. Menjalankan MapReduce
+Pastikan `mapper.py` dan `reducer.py` berada di folder `jobs/`. Tambahkan mount berikut pada service `resourcemanager` di `docker-compose.yml` agar skrip dapat diakses saat mengirim job:
+
+```yaml
+volumes:
+  - ./jobs:/opt/jobs
+```
+
+Jalankan Hadoop Streaming:
+```powershell
+docker compose exec resourcemanager bash -lc "yarn jar /opt/hadoop/share/hadoop/tools/lib/hadoop-streaming-3.4.2.jar -files /opt/jobs/mapper.py,/opt/jobs/reducer.py -mapper 'python3 mapper.py' -reducer 'python3 reducer.py' -input /user/hadoop/raw/books.csv -output /user/hadoop/mr_output/language"
+```
+
+Lihat hasil:
+```powershell
+docker compose exec namenode hdfs dfs -cat /user/hadoop/mr_output/language/part-*
+```
+
+## 7. Menyiapkan hasil untuk visualisasi
+Ambil hasil CSV dari HDFS ke folder `data/output_csv/`:
+
+```powershell
+New-Item -ItemType Directory -Force .\data\output_csv
+docker compose exec namenode hdfs dfs -get -f /user/hadoop/output_csv/* /data/output_csv/
+```
+
+Jalankan `notebooks/visualisasi.ipynb` dari folder `notebooks/`. Grafik tersimpan di folder `grafik/`.
+
+## 8. Menghentikan klaster
+```powershell
+docker compose stop
+```
+
+Untuk menghapus container dan network:
+```powershell
 docker compose down
 ```
-Data di HDFS ikut terhapus. Ulangi langkah 3 setiap kali klaster dibuat ulang.
 
-## Penyesuaian untuk laptop RAM kecil
-- YARN dibatasi 2 GB (`yarn.nodemanager.resource.memory-mb=2048`) dan setiap kontainer map/reduce 512 MB.
-- Heap setiap service Hadoop dibatasi 512 MB (`HADOOP_HEAPSIZE_MAX`).
-- Spark worker memakai memori 1 GB.
-- Saat hanya memakai Spark, matikan YARN: `docker compose stop resourcemanager nodemanager`.
-- Saat menjalankan MapReduce, matikan Spark: `docker compose stop spark-master spark-worker`.
-- Nyalakan kembali dengan `docker compose start <nama-service>`.
+Data HDFS berada di penyimpanan container dan dapat hilang saat container dihapus. Ambil atau simpan hasil yang diperlukan sebelum menjalankan `docker compose down`.
 
 ## Kendala umum
 | Gejala | Solusi |
 |---|---|
-| Container berstatus `Exited (137)` | Kehabisan memori. Naikkan memori Docker atau matikan service yang tidak dipakai |
-| Live Nodes = 0 | Cek `docker compose logs datanode`, pastikan semua service memakai file `config` yang sama |
-| `Permission denied` saat Spark menulis ke HDFS | Pastikan `HADOOP_USER_NAME: hadoop` ada di service Spark |
-| `Connection refused` ke namenode:8020 | Tunggu beberapa detik setelah `docker compose up` |
-| `port is already allocated` | Ubah port sisi kiri di docker-compose.yml, misalnya `"19870:9870"` |
-| Unduh image timeout | Jalankan `docker pull <image>` satu per satu, ulangi bila gagal |
+| Container `Exited (137)` | Tambah memori Docker atau hentikan service yang tidak digunakan |
+| Live Nodes = 0 | Periksa `docker compose logs datanode` |
+| `Connection refused` ke `namenode:8020` | Tunggu sampai NameNode siap |
+| `Permission denied` saat Spark menulis ke HDFS | Periksa `HADOOP_USER_NAME` pada service Spark |
+| `port is already allocated` | Ganti port sisi kiri pada `docker-compose.yml` |
